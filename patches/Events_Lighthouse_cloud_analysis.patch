@@ -1,0 +1,328 @@
+From 0e841f29944ebdf1474268c23a5bf31a59f5946d Mon Sep 17 00:00:00 2001
+From: wamirak80-cmd <336126248+wamirak80-cmd@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 13:05:27 +0000
+Subject: [PATCH] Cloud job: country assessments with the model while both PCs
+ are off
+
+With a GEMINI_API_KEY repository secret the GitHub job analyses the countries that
+have news in the last 24 h (at most 12, every 6 h) and merges the assessments into the
+page data. Empty or insufficient answers never overwrite a PC's assessment.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01JGU5gd2n9Yv9czLNkfzYxm
+---
+ .github/workflows/mobile-news.yml        |  1 +
+ CLAUDE.md                                |  1 +
+ cloud/news_update_test.dart              | 40 +++++++++-
+ lib/services/ai/analysis_service.dart    | 14 +++-
+ lib/services/mobile_publish_service.dart | 66 +++++++++++++++-
+ test/cloud_merge_test.dart               | 95 ++++++++++++++++++++++++
+ 6 files changed, 212 insertions(+), 5 deletions(-)
+ create mode 100644 test/cloud_merge_test.dart
+
+diff --git a/.github/workflows/mobile-news.yml b/.github/workflows/mobile-news.yml
+index 07f3512..775170a 100644
+--- a/.github/workflows/mobile-news.yml
++++ b/.github/workflows/mobile-news.yml
+@@ -33,3 +33,4 @@ jobs:
+         run: flutter test cloud/news_update_test.dart --reporter expanded
+         env:
+           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
++          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 76a1b13..574c541 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -48,6 +48,7 @@ News, analyses and reports cover only international politics, security situation
+ - Two PCs, one page (user's decision, 2026-12-07): the work PC and the home PC both publish to the same link, one at a time. The branch carries `publisher.json` (a random id per PC from `mobilePublisherId`, never the PC name; publish time; last keyboard/mouse use from `lib/core/user_activity.dart`). A PC publishes if it published last, if the other has not published for max(45 min, 2 × interval + 5), or if someone used it in the last 10 min and nobody used the other at its last publish; otherwise it waits ("standby", shown in Settings). "Update now" always takes over. The home PC has its own token "Events Lighthouse mobile - home PC" (expires 2027-01-06).
+ - The page is public, so when an AI key is set its news feed shows only items the model has checked as within the field (`scope` 1 or 4). Unchecked items (e.g. while the free quota is used up) wait for that check.
+ - PCs off (user's decision, 2026-12-07): `.github/workflows/mobile-news.yml` runs `flutter test cloud/news_update_test.dart` at :07 and :37 every hour (free on a public repository). If no PC has published for 75 min it fetches the news into a fresh database with the app's sources and rules and merges the last 48 h into the branch's data.json (`MobilePublishService.mergeCloudNews`; ids from 1e12 + hash of the link; other sections untouched; `analysisAt` = the PC's last publish, shown as a note on the page). No AI key in the cloud: no translation, no model check, so only headlines passing `Classifier.isClearlyInField` (a security or political word) are added. It writes publisher.json id `cloud`; any PC takes over from it at once. Local trial without publishing: set `CLOUD_OUT` to a file path and run the same command. GitHub disables scheduled workflows of a public repository after 60 days without activity; the PCs' publishes keep it active.
++- Cloud assessments (user's decision, 2026-12-24): with a repository secret `GEMINI_API_KEY` (set by the user in GitHub → Settings → Secrets and variables → Actions; never written in code) the same job also runs `AnalysisService.run('cloud', countryIds, reports: false)` for the countries that have news in the last 24 h (at most 12, deep ones first; env `CLOUD_ANALYSIS_MAX`), at most every 6 h (`CLOUD_ANALYSIS_EVERY_H`) because the free daily quota is shared with the PCs. `MobilePublishService.mergeCloudAnalysis` replaces a country's assessment on the page only when the job found developments and the page's one is not newer; «no developments» / «insufficient» never overwrite. Article ids of those assessments are renumbered like the cloud news (`cloudArticleId`) and kept by `mergeCloudNews`. Marked `a.cloud = true`; `cloudAnalysisAt` in data.json. The job has no history, no staff edits and no AI insights (threats, analysts, scenarios, calendar stay as the PC left them). Tests: `test/cloud_merge_test.dart` (the merge only; the model call itself was not run end to end).
+ - Phone page refresh button (⟳): spins while loading, then a short message (refreshed / no connection). Before 2026-12-07 it gave no feedback and looked inactive.
+ 
+ ## Second PC (home, 2026-12-07)
+diff --git a/cloud/news_update_test.dart b/cloud/news_update_test.dart
+index 8c92c37..9b48acb 100644
+--- a/cloud/news_update_test.dart
++++ b/cloud/news_update_test.dart
+@@ -4,6 +4,7 @@ import 'dart:io';
+ import 'package:events_lighthouse/core/paths.dart';
+ import 'package:events_lighthouse/core/settings.dart';
+ import 'package:events_lighthouse/data/database.dart';
++import 'package:events_lighthouse/services/ai/analysis_service.dart';
+ import 'package:events_lighthouse/services/mobile_publish_service.dart';
+ import 'package:events_lighthouse/services/news_service.dart';
+ import 'package:flutter_test/flutter_test.dart';
+@@ -15,8 +16,8 @@ import 'package:flutter_test/flutter_test.dart';
+ /// (both are off, e.g. at the weekend), this fetches the news with the app's own sources
+ /// and topic rules into a fresh database and brings the page's news list up to date.
+ /// The rest of the page (digest, assessments, threats, scenarios, calendar, reports) stays
+-/// as the PC left it. There is no AI key here: no translation and no model check; only the
+-/// rules screen the items. A PC that comes back on takes the page over at once.
++/// as the PC left it. Without a GEMINI_API_KEY secret there is no model here: no translation and
++/// no model check; only the rules screen the items. With it, the country assessments are made too. A PC that comes back on takes the page over at once.
+ ///
+ /// GITHUB_TOKEN: the workflow's own token (contents and pages: write).
+ /// CLOUD_OUT: write the new data.json to this file instead of publishing (local trial).
+@@ -53,7 +54,40 @@ void main() {
+ 
+     await NewsService.instance.fetchAll();
+     final news = svc.buildNewsFeed();
+-    final data = MobilePublishService.mergeCloudNews(old, news, now);
++    var data = MobilePublishService.mergeCloudNews(old, news, now);
++
++    // Country assessments with the model, when the repository has a GEMINI_API_KEY secret.
++    // At most every CLOUD_ANALYSIS_EVERY_H hours (default 6) and only for the countries that
++    // have news in the last 24 h (at most CLOUD_ANALYSIS_MAX, default 12): the free daily quota
++    // is shared with the PCs.
++    final key = env['GEMINI_API_KEY'] ?? '';
++    final every = int.tryParse(env['CLOUD_ANALYSIS_EVERY_H'] ?? '') ?? 6;
++    final max = int.tryParse(env['CLOUD_ANALYSIS_MAX'] ?? '') ?? 12;
++    final lastAi = DateTime.tryParse('${old['cloudAnalysisAt'] ?? ''}');
++    final due = lastAi == null || now.difference(lastAi) >= Duration(hours: every);
++    if (key.isEmpty) {
++      stdout.writeln('cloud: no GEMINI_API_KEY secret; assessments stay as the PC left them');
++    } else if (!due) {
++      stdout.writeln('cloud: assessments made at $lastAi; next after $every h');
++    } else {
++      Settings.instance.set('aiProvider', 'gemini');
++      Settings.instance.setSecret('geminiApiKey', key);
++      final since = now.subtract(const Duration(hours: 24)).millisecondsSinceEpoch;
++      final rows = AppDatabase.instance.db.select('''
++SELECT ac.country_id AS id, COUNT(*) AS n FROM article_countries ac
++JOIN articles a ON a.id = ac.article_id JOIN countries c ON c.id = ac.country_id
++WHERE a.hidden = 0 AND a.published_at >= ? AND c.enabled = 1
++GROUP BY ac.country_id ORDER BY (c.monitor_level = 'deep') DESC, n DESC LIMIT ?''', [since, max]);
++      final ids = [for (final r in rows) r['id'] as int];
++      stdout.writeln('cloud: analysing ${ids.length} countries');
++      if (ids.isNotEmpty) {
++        await AnalysisService.instance.run('cloud', countryIds: ids, reports: false);
++        final ok = AnalysisService.instance.lastErrorKind == null;
++        stdout.writeln('cloud: analysis ${ok ? 'done' : 'stopped: ${AnalysisService.instance.lastErrorKind}'}');
++        data = MobilePublishService.mergeCloudAnalysis(data, svc.buildSnapshot(), now);
++        stdout.writeln('cloud: ${data['cloudAnalysisCountries']} assessments replaced');
++      }
++    }
+     stdout.writeln('cloud: ${(news['feed'] as List).length} items fetched, feed now ${(data['feed'] as List).length}');
+     expect((data['feed'] as List), isNotEmpty);
+ 
+diff --git a/lib/services/ai/analysis_service.dart b/lib/services/ai/analysis_service.dart
+index effdd96..fcb7611 100644
+--- a/lib/services/ai/analysis_service.dart
++++ b/lib/services/ai/analysis_service.dart
+@@ -109,7 +109,9 @@ WHERE c.enabled = 1
+   /// that were not edited by staff are replaced.
+   /// [countryIds] limits the run to those countries; insights then run only for the
+   /// [steps] given (a retry of what failed earlier in the day).
+-  Future<void> run(String trigger, {List<int>? countryIds, List<String>? steps}) async {
++  /// [reports]: false for the GitHub job (cloud/news_update_test.dart): countries only, no
++  /// reports, no backup.
++  Future<void> run(String trigger, {List<int>? countryIds, List<String>? steps, bool reports = true}) async {
+     if (running) return;
+     final client = AiClient.current();
+     if (!client.hasKey) {
+@@ -207,6 +209,16 @@ ORDER BY monitor_level = 'deep' DESC, id''', [if (trigger == 'schedule') day]);
+       }
+       revision.value++;
+     }
++    if (!reports) {
++      stage = null;
++      final status = fatal != null ? 'failed' : (failures > 0 ? 'partial' : 'done');
++      db.execute("UPDATE analysis_runs SET finished_at = datetime('now'), countries = ?, status = ?, error = ? WHERE id = ?",
++          [done, status, fatal ?? lastErrorKind, runId]);
++      Log.info('analysis: $day $trigger → $status ($done/$total, $failures failed)');
++      running = false;
++      notifyListeners();
++      return;
++    }
+     stage = 'reports';
+     notifyListeners();
+     // Reports and the daily backup do not need the model: they run whatever happened above.
+diff --git a/lib/services/mobile_publish_service.dart b/lib/services/mobile_publish_service.dart
+index 974acd4..a3f66b2 100644
+--- a/lib/services/mobile_publish_service.dart
++++ b/lib/services/mobile_publish_service.dart
+@@ -199,7 +199,7 @@ class MobilePublishService extends ChangeNotifier {
+     items.sort((a, b) => b.value.compareTo(a.value));
+     final feed = [for (final e in items.take(400)) e.key];
+     // Items the job added earlier and no longer listed are dropped, so the file stays small.
+-    final keep = feed.toSet();
++    final keep = feed.toSet()..addAll(_assessmentRefs(old));
+     articles.removeWhere((k, _) => (int.tryParse(k) ?? 0) >= cloudIdBase && !keep.contains(int.parse(k)));
+     out['feed'] = feed;
+     out['articles'] = articles;
+@@ -209,6 +209,70 @@ class MobilePublishService extends ChangeNotifier {
+     return out;
+   }
+ 
++  /// Article ids the countries' assessments point to (refs and topics).
++  static Set<int> _assessmentRefs(Map<String, dynamic> data) {
++    final ids = <int>{};
++    for (final c in (data['countries'] as List? ?? const [])) {
++      final a = (c as Map)['a'] as Map?;
++      if (a == null) continue;
++      ids.addAll((a['refs'] as List? ?? const []).whereType<int>());
++      for (final t in (a['topics'] as List? ?? const [])) {
++        ids.addAll(((t as Map)['ids'] as List? ?? const []).whereType<int>());
++      }
++    }
++    return ids;
++  }
++
++  /// The country assessments the GitHub job made with the model ([fresh] = `buildSnapshot()` of
++  /// the job's own database) put into the page data [old]. A country is replaced only when the
++  /// job's assessment found developments and is not older than the one on the page; «no
++  /// developments» or «insufficient» never overwrites a PC's assessment. Article ids are
++  /// renumbered like the news items ([cloudArticleId]) so the page can show their sources.
++  /// The job has no history, no staff edits and no threat register: those sections stay as the
++  /// PC left them.
++  static Map<String, dynamic> mergeCloudAnalysis(Map<String, dynamic> old, Map<String, dynamic> fresh, DateTime now) {
++    final out = Map<String, dynamic>.from(old);
++    final articles = Map<String, dynamic>.from(old['articles'] as Map? ?? const {});
++    final freshArticles = fresh['articles'] as Map? ?? const {};
++    final oldCountries = [for (final c in (old['countries'] as List? ?? const [])) Map<String, dynamic>.from(c as Map)];
++    final freshByIso = {for (final c in (fresh['countries'] as List? ?? const [])) '${(c as Map)['iso2']}': c};
++
++    int? remap(Object? id) {
++      final a = freshArticles['$id'] as Map?;
++      if (a == null) return null;
++      final cid = cloudArticleId('${a['url']}');
++      articles['$cid'] = a;
++      return cid;
++    }
++
++    var replaced = 0;
++    for (final c in oldCountries) {
++      final f = freshByIso['${c['iso2']}'];
++      final fa = f?['a'] as Map?;
++      if (fa == null || fa['noDev'] == true || fa['insufficient'] == true) continue;
++      final oa = c['a'] as Map?;
++      if (oa != null && '${oa['day']}'.compareTo('${fa['day']}') > 0) continue;
++      final a = Map<String, dynamic>.from(fa);
++      a['refs'] = [for (final id in (fa['refs'] as List? ?? const [])) ?remap(id)];
++      a['topics'] = [
++        for (final t in (fa['topics'] as List? ?? const []))
++          {
++            ...Map<String, dynamic>.from(t as Map),
++            'ids': [for (final id in (t['ids'] as List? ?? const [])) ?remap(id)],
++          },
++      ];
++      a['cloud'] = true;
++      c['a'] = a;
++      replaced++;
++    }
++    out['countries'] = oldCountries;
++    out['articles'] = articles;
++    out['cloudAnalysisAt'] = now.toIso8601String();
++    out['cloudAnalysisCountries'] = replaced;
++    out['generatedAt'] = now.toIso8601String();
++    return out;
++  }
++
+   /// Builds the snapshot and publishes it. [force]: publish even if nothing changed.
+   Future<bool> publish({bool force = false}) async {
+     if (busy) return false;
+diff --git a/test/cloud_merge_test.dart b/test/cloud_merge_test.dart
+new file mode 100644
+index 0000000..e315723
+--- /dev/null
++++ b/test/cloud_merge_test.dart
+@@ -0,0 +1,95 @@
++import 'package:events_lighthouse/services/mobile_publish_service.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++Map<String, dynamic> _a(String day, {bool noDev = false, bool insufficient = false, List<int> refs = const [], String sum = 'x'}) => {
++      'day': day,
++      'tension': 3,
++      'trend': 'stable',
++      'noDev': noDev,
++      'insufficient': insufficient,
++      'articles': refs.length,
++      'sources': 1,
++      'summary': {'ar': sum, 'en': sum},
++      'impact': {'ar': null, 'en': null},
++      'points': {'ar': <String>[], 'en': <String>[]},
++      'refs': refs,
++      'topics': [
++        {'ar': 't', 'en': 't', 'sources': 1, 'ids': refs},
++      ],
++    };
++
++Map<String, dynamic> _art(String url) => {
++      'url': url,
++      'pub': 1,
++      't': {'ar': null, 'en': 'T', 'orig': 'T'},
++      's': {'ar': null, 'en': null},
++      'src': {'ar': 'S', 'en': 'S'},
++      'type': 'news',
++      'agency': null,
++      'breaking': false,
++      'author': null,
++      'c': ['PK'],
++    };
++
++void main() {
++  final now = DateTime.utc(2026, 12, 25, 3);
++
++  test('cloud assessments replace only countries with real developments', () {
++    final old = {
++      'articles': {'5': _art('https://old/5')},
++      'feed': [5],
++      'countries': [
++        {'id': 1, 'iso2': 'PK', 'a': _a('2026-12-24', refs: [5], sum: 'pc')},
++        {'id': 2, 'iso2': 'AF', 'a': _a('2026-12-24', refs: [5], sum: 'pc')},
++        {'id': 3, 'iso2': 'IR', 'a': _a('2026-12-24', refs: [5], sum: 'pc')},
++        {'id': 4, 'iso2': 'TR'},
++        {'id': 5, 'iso2': 'EG', 'a': _a('2026-12-26', refs: [5], sum: 'newer')},
++      ],
++    };
++    final fresh = {
++      'articles': {'1': _art('https://new/1'), '2': _art('https://new/2')},
++      'countries': [
++        {'id': 1, 'iso2': 'PK', 'a': _a('2026-12-25', refs: [1, 2], sum: 'cloud')},
++        {'id': 2, 'iso2': 'AF', 'a': _a('2026-12-25', noDev: true, sum: 'no developments')},
++        {'id': 3, 'iso2': 'IR', 'a': _a('2026-12-25', insufficient: true, sum: 'thin')},
++        {'id': 4, 'iso2': 'TR', 'a': _a('2026-12-25', refs: [1], sum: 'cloud')},
++        {'id': 5, 'iso2': 'EG', 'a': _a('2026-12-25', refs: [1], sum: 'older')},
++      ],
++    };
++    final out = MobilePublishService.mergeCloudAnalysis(old, fresh, now);
++    final by = <String, Map>{for (final c in out['countries'] as List) '${(c as Map)['iso2']}': c};
++    String sum(String iso) => ((by[iso]!['a'] as Map)['summary'] as Map)['en'] as String;
++    expect(sum('PK'), 'cloud');
++    expect(sum('AF'), 'pc'); // «no developments» never overwrites
++    expect(sum('IR'), 'pc'); // «insufficient» never overwrites
++    expect(sum('TR'), 'cloud'); // had no assessment on the page
++    expect(sum('EG'), 'newer'); // the page's is newer
++    expect(out['cloudAnalysisCountries'], 2);
++    expect(out['cloudAnalysisAt'], now.toIso8601String());
++
++    // References were renumbered like the news items and their articles are on the page.
++    final id1 = MobilePublishService.cloudArticleId('https://new/1');
++    final id2 = MobilePublishService.cloudArticleId('https://new/2');
++    final pk = by['PK']!['a'] as Map;
++    expect(pk['refs'], [id1, id2]);
++    expect(pk['cloud'], true);
++    expect(((pk['topics'] as List).first as Map)['ids'], [id1, id2]);
++    final arts = out['articles'] as Map;
++    expect(arts.containsKey('$id1'), true);
++    expect(arts.containsKey('$id2'), true);
++    expect(arts.containsKey('5'), true);
++  });
++
++  test('news merge keeps the articles that assessments point to', () {
++    final cid = MobilePublishService.cloudArticleId('https://new/1');
++    final old = {
++      'feed': <int>[],
++      'articles': {'$cid': _art('https://new/1')},
++      'countries': [
++        {'id': 1, 'iso2': 'PK', 'a': _a('2026-12-25', refs: [cid])},
++      ],
++    };
++    final out = MobilePublishService.mergeCloudNews(old, {'feed': <int>[], 'articles': <String, dynamic>{}}, now);
++    expect((out['articles'] as Map).containsKey('$cid'), true);
++  });
++}
+-- 
+2.43.0
+
