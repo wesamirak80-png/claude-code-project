@@ -1,4 +1,4 @@
-From 0e841f29944ebdf1474268c23a5bf31a59f5946d Mon Sep 17 00:00:00 2001
+From 0cedd5c69de072fdde16ad318696ea0ccd4891f4 Mon Sep 17 00:00:00 2001
 From: wamirak80-cmd <336126248+wamirak80-cmd@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 13:05:27 +0000
 Subject: [PATCH] Cloud job: country assessments with the model while both PCs
@@ -30,10 +30,10 @@ index 07f3512..775170a 100644
            GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 +          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 diff --git a/CLAUDE.md b/CLAUDE.md
-index 76a1b13..574c541 100644
+index c0708b7..632d6fb 100644
 --- a/CLAUDE.md
 +++ b/CLAUDE.md
-@@ -48,6 +48,7 @@ News, analyses and reports cover only international politics, security situation
+@@ -50,6 +50,7 @@ News, analyses and reports cover only international politics, security situation
  - Two PCs, one page (user's decision, 2026-12-07): the work PC and the home PC both publish to the same link, one at a time. The branch carries `publisher.json` (a random id per PC from `mobilePublisherId`, never the PC name; publish time; last keyboard/mouse use from `lib/core/user_activity.dart`). A PC publishes if it published last, if the other has not published for max(45 min, 2 × interval + 5), or if someone used it in the last 10 min and nobody used the other at its last publish; otherwise it waits ("standby", shown in Settings). "Update now" always takes over. The home PC has its own token "Events Lighthouse mobile - home PC" (expires 2027-01-06).
  - The page is public, so when an AI key is set its news feed shows only items the model has checked as within the field (`scope` 1 or 4). Unchecked items (e.g. while the free quota is used up) wait for that check.
  - PCs off (user's decision, 2026-12-07): `.github/workflows/mobile-news.yml` runs `flutter test cloud/news_update_test.dart` at :07 and :37 every hour (free on a public repository). If no PC has published for 75 min it fetches the news into a fresh database with the app's sources and rules and merges the last 48 h into the branch's data.json (`MobilePublishService.mergeCloudNews`; ids from 1e12 + hash of the link; other sections untouched; `analysisAt` = the PC's last publish, shown as a note on the page). No AI key in the cloud: no translation, no model check, so only headlines passing `Classifier.isClearlyInField` (a security or political word) are added. It writes publisher.json id `cloud`; any PC takes over from it at once. Local trial without publishing: set `CLOUD_OUT` to a file path and run the same command. GitHub disables scheduled workflows of a public repository after 60 days without activity; the PCs' publishes keep it active.
@@ -107,10 +107,10 @@ index 8c92c37..9b48acb 100644
      expect((data['feed'] as List), isNotEmpty);
  
 diff --git a/lib/services/ai/analysis_service.dart b/lib/services/ai/analysis_service.dart
-index effdd96..fcb7611 100644
+index 8f2974d..8fb3409 100644
 --- a/lib/services/ai/analysis_service.dart
 +++ b/lib/services/ai/analysis_service.dart
-@@ -109,7 +109,9 @@ WHERE c.enabled = 1
+@@ -110,7 +110,9 @@ WHERE c.enabled = 1
    /// that were not edited by staff are replaced.
    /// [countryIds] limits the run to those countries; insights then run only for the
    /// [steps] given (a retry of what failed earlier in the day).
@@ -121,7 +121,7 @@ index effdd96..fcb7611 100644
      if (running) return;
      final client = AiClient.current();
      if (!client.hasKey) {
-@@ -207,6 +209,16 @@ ORDER BY monitor_level = 'deep' DESC, id''', [if (trigger == 'schedule') day]);
+@@ -208,6 +210,16 @@ ORDER BY monitor_level = 'deep' DESC, id''', [if (trigger == 'schedule') day]);
        }
        revision.value++;
      }
@@ -139,10 +139,10 @@ index effdd96..fcb7611 100644
      notifyListeners();
      // Reports and the daily backup do not need the model: they run whatever happened above.
 diff --git a/lib/services/mobile_publish_service.dart b/lib/services/mobile_publish_service.dart
-index 974acd4..a3f66b2 100644
+index f0a9e5c..f5dd179 100644
 --- a/lib/services/mobile_publish_service.dart
 +++ b/lib/services/mobile_publish_service.dart
-@@ -199,7 +199,7 @@ class MobilePublishService extends ChangeNotifier {
+@@ -200,7 +200,7 @@ class MobilePublishService extends ChangeNotifier {
      items.sort((a, b) => b.value.compareTo(a.value));
      final feed = [for (final e in items.take(400)) e.key];
      // Items the job added earlier and no longer listed are dropped, so the file stays small.
@@ -151,7 +151,7 @@ index 974acd4..a3f66b2 100644
      articles.removeWhere((k, _) => (int.tryParse(k) ?? 0) >= cloudIdBase && !keep.contains(int.parse(k)));
      out['feed'] = feed;
      out['articles'] = articles;
-@@ -209,6 +209,70 @@ class MobilePublishService extends ChangeNotifier {
+@@ -210,6 +210,70 @@ class MobilePublishService extends ChangeNotifier {
      return out;
    }
  
